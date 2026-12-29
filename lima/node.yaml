@@ -1,0 +1,18 @@
+# Shared VM definition for both k3s nodes. scripts/up.sh sets cpus and memory per node.
+base: template:ubuntu-24.04
+
+vmType: vz
+cpus: 4
+memory: 4GiB
+disk: 50GiB
+
+# The nodes don't need to see the Mac's files.
+mounts: []
+
+containerd:
+  system: false
+  user: false
+
+# user-v2 lets the VMs reach each other at lima-<name>.internal without sudo on the Mac.
+networks:
+  - lima: user-v2

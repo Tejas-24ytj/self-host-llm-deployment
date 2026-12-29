@@ -1,0 +1,263 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Qwen chat</title>
+<link rel="icon" href="data:,">
+<style>
+  :root {
+    color-scheme: light dark;
+    --bg: #f7f7f5; --panel: #fff; --text: #1d1f1e; --muted: #656b68;
+    --line: #dddfdb; --accent: #176b4d; --on-accent: #fff; --user: #e3eee8; --code: #f0f1ee; --bad: #b3372b;
+  }
+  @media (prefers-color-scheme: dark) {
+    :root {
+      --bg: #161817; --panel: #1f2221; --text: #e9ebe9; --muted: #9aa19d;
+      --line: #343937; --accent: #63c69b; --on-accent: #10201a; --user: #24382f; --code: #141615; --bad: #f08a7e;
+    }
+  }
+  * { box-sizing: border-box; }
+  body {
+    margin: 0; height: 100dvh; display: flex; flex-direction: column;
+    background: var(--bg); color: var(--text);
+    font: 16px/1.55 system-ui, -apple-system, "Segoe UI", sans-serif;
+  }
+  button, textarea { font: inherit; color: inherit; }
+  button { cursor: pointer; }
+  :focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; }
+  header { border-bottom: 1px solid var(--line); background: var(--panel); }
+  .bar, .col { width: 100%; max-width: 780px; margin: 0 auto; padding: 0 20px; }
+  .bar { display: flex; align-items: center; gap: 14px; height: 58px; }
+  h1 { font-size: 16px; font-weight: 650; margin: 0; }
+  #status { display: flex; align-items: center; gap: 7px; color: var(--muted); font-size: 13px; margin-right: auto; }
+  #status::before { content: ""; width: 8px; height: 8px; border-radius: 50%; background: var(--muted); }
+  #status[data-state=ready]::before { background: var(--accent); }
+  #status[data-state=down]::before { background: var(--bad); }
+  .quiet { background: none; border: 1px solid var(--line); border-radius: 8px; padding: 6px 12px; font-size: 14px; }
+  .quiet:hover { border-color: var(--muted); }
+  main { flex: 1; overflow-y: auto; }
+  #log { padding-top: 28px; padding-bottom: 28px; display: flex; flex-direction: column; gap: 22px; }
+  #empty { padding-top: 12vh; }
+  #empty h2 { font-size: 26px; line-height: 1.25; margin: 0 0 8px; letter-spacing: -.01em; }
+  #empty p { color: var(--muted); margin: 0 0 22px; max-width: 54ch; }
+  #examples { display: flex; flex-wrap: wrap; gap: 8px; }
+  #examples button { text-align: left; background: var(--panel); }
+  .msg { overflow-wrap: anywhere; }
+  .user { align-self: flex-end; max-width: 85%; background: var(--user); padding: 9px 15px; border-radius: 14px; white-space: pre-wrap; }
+  .text { white-space: pre-wrap; }
+  .text code { background: var(--code); border: 1px solid var(--line); border-radius: 4px; padding: 0 4px; font: 14px ui-monospace, Menlo, monospace; }
+  pre { background: var(--code); border: 1px solid var(--line); border-radius: 8px; padding: 12px 14px; margin: 10px 0; overflow-x: auto; white-space: pre; font: 14px/1.5 ui-monospace, Menlo, monospace; }
+  .meta { color: var(--muted); font-size: 13px; margin-top: 6px; font-variant-numeric: tabular-nums; }
+  .error { color: var(--bad); }
+  footer { padding: 0 0 18px; }
+  form { display: flex; align-items: flex-end; gap: 10px; background: var(--panel); border: 1px solid var(--line); border-radius: 14px; padding: 9px 9px 9px 16px; }
+  form:focus-within { border-color: var(--accent); }
+  textarea { flex: 1; resize: none; border: 0; outline: 0; background: none; padding: 6px 0; max-height: 180px; }
+  #send { background: var(--accent); color: var(--on-accent); border: 0; border-radius: 9px; padding: 8px 17px; font-weight: 600; }
+  #send:disabled { opacity: .45; cursor: default; }
+  .note { color: var(--muted); font-size: 12.5px; margin: 8px 2px 0; }
+</style>
+</head>
+<body>
+<header>
+  <div class="bar">
+    <h1>Qwen chat</h1>
+    <span id="status" role="status">Connecting</span>
+    <button class="quiet" id="clear" type="button">New chat</button>
+  </div>
+</header>
+
+<main id="scroll">
+  <div class="col" id="log">
+    <section id="empty">
+      <h2>Ask a question</h2>
+      <p>Qwen2.5 0.5B Instruct answers from your own k3s cluster. Your messages stay on this machine.</p>
+      <div id="examples">
+        <button class="quiet" type="button">What does a Kubernetes Service do?</button>
+        <button class="quiet" type="button">Write a Python function that reverses a string</button>
+        <button class="quiet" type="button">Explain photosynthesis in three sentences</button>
+      </div>
+    </section>
+  </div>
+</main>
+
+<footer>
+  <div class="col">
+    <form id="form">
+      <textarea id="input" rows="1" placeholder="Type your question" aria-label="Your question" autofocus></textarea>
+      <button id="send" type="submit" disabled>Send</button>
+    </form>
+    <p class="note">This is a very small model and it gets facts wrong. Check anything that matters.</p>
+  </div>
+</footer>
+
+<script>
+const $ = id => document.getElementById(id);
+const log = $('log'), input = $('input'), send = $('send'), scroller = $('scroll'), empty = $('empty');
+const SYSTEM = { role: 'system', content: 'You are a helpful assistant. Answer clearly and briefly. If you are not sure, say so.' };
+const MAX_CHARS = 9000; // Older turns are dropped past this so the prompt fits the 4096-token context.
+let history = [], model = null, controller = null;
+
+function setStatus(state, text) { $('status').dataset.state = state; $('status').textContent = text; }
+
+async function checkModel() {
+  try {
+    const res = await fetch('/v1/models', { signal: AbortSignal.timeout(8000) });
+    if (!res.ok) throw new Error(res.status);
+    model = (await res.json()).data[0].id;
+    setStatus('ready', model);
+  } catch {
+    if (controller) return; // A busy model can be slow to answer this check.
+    model = null;
+    setStatus('down', 'Model is not reachable yet');
+  }
+  refresh();
+}
+
+function refresh() {
+  send.textContent = controller ? 'Stop' : 'Send';
+  send.disabled = !controller && (!model || !input.value.trim());
+}
+
+function resize() { input.style.height = 'auto'; input.style.height = input.scrollHeight + 'px'; }
+
+function el(tag, cls, text) {
+  const node = document.createElement(tag);
+  if (cls) node.className = cls;
+  if (text !== undefined) node.textContent = text;
+  return node;
+}
+
+// Handles code fences, inline code and bold. Builds DOM nodes, so model output never runs as HTML.
+function render(target, text) {
+  target.replaceChildren();
+  text.split('```').forEach((part, i) => {
+    if (i % 2) { target.append(el('pre', '', part.replace(/^[\w+#-]*\n/, '').trimEnd())); return; }
+    const block = i ? part.replace(/^\n+/, '') : part;
+    for (const piece of block.split(/(`[^`\n]+`|\*\*[^*\n]+\*\*)/)) {
+      if (/^`.+`$/.test(piece)) target.append(el('code', '', piece.slice(1, -1)));
+      else if (/^\*\*.+\*\*$/.test(piece)) target.append(el('strong', '', piece.slice(2, -2)));
+      else target.append(piece);
+    }
+  });
+}
+
+function promptMessages() {
+  const kept = [];
+  let size = 0;
+  for (let i = history.length - 1; i >= 0; i--) {
+    size += history[i].content.length;
+    if (kept.length && size > MAX_CHARS) break;
+    kept.unshift(history[i]);
+  }
+  return [SYSTEM, ...kept];
+}
+
+async function ask(question) {
+  const turn = new AbortController();
+  controller = turn;
+  empty.remove();
+  history.push({ role: 'user', content: question });
+  log.append(el('div', 'msg user', question));
+  const box = el('div', 'msg'), body = el('div', 'text'), meta = el('div', 'meta', 'Thinking');
+  box.append(body, meta);
+  log.append(box);
+  scroller.scrollTop = scroller.scrollHeight;
+  refresh();
+
+  let answer = '', usage = null, first = 0, error = '';
+  const start = performance.now();
+  try {
+    const res = await fetch('/v1/chat/completions', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      signal: turn.signal,
+      body: JSON.stringify({
+        model, messages: promptMessages(), stream: true, stream_options: { include_usage: true },
+        max_tokens: 768, temperature: 0.4, top_p: 0.9, repetition_penalty: 1.05
+      })
+    });
+    if (!res.ok) {
+      const detail = await res.json().catch(() => null);
+      throw new Error(detail?.error?.message || 'The model returned HTTP ' + res.status);
+    }
+    const reader = res.body.pipeThrough(new TextDecoderStream()).getReader();
+    let buffer = '';
+    for (;;) {
+      const { value, done } = await reader.read();
+      if (done) break;
+      buffer += value;
+      const lines = buffer.split('\n');
+      buffer = lines.pop();
+      for (const line of lines) {
+        const data = line.startsWith('data:') ? line.slice(5).trim() : '';
+        if (!data || data === '[DONE]') continue;
+        const chunk = JSON.parse(data);
+        if (chunk.error) throw new Error(chunk.error.message || 'The model stopped with an error');
+        if (chunk.usage) usage = chunk.usage;
+        const token = chunk.choices?.[0]?.delta?.content;
+        if (!token) continue;
+        first ||= performance.now();
+        answer += token;
+        const pinned = scroller.scrollHeight - scroller.scrollTop - scroller.clientHeight < 80;
+        render(body, answer);
+        meta.textContent = 'Writing';
+        if (pinned) scroller.scrollTop = scroller.scrollHeight;
+      }
+    }
+  } catch (e) {
+    if (e.name !== 'AbortError') error = e.message;
+  }
+
+  if (error) {
+    meta.classList.add('error');
+    meta.textContent = 'Could not finish: ' + error;
+  } else if (turn.signal.aborted) {
+    meta.textContent = 'Stopped';
+  } else {
+    const seconds = (performance.now() - (first || start)) / 1000;
+    meta.textContent = usage
+      ? `${usage.completion_tokens} tokens, ${(usage.completion_tokens / seconds).toFixed(1)} per second`
+      : '';
+  }
+  if (controller !== turn) return; // "New chat" was pressed while this answer was streaming.
+  if (answer) history.push({ role: 'assistant', content: answer });
+  else { history.pop(); if (error && !input.value) { input.value = question; resize(); } }
+  controller = null;
+  refresh();
+  input.focus();
+}
+
+$('form').addEventListener('submit', e => {
+  e.preventDefault();
+  if (controller) { controller.abort(); return; }
+  const question = input.value.trim();
+  if (!question || !model) return;
+  input.value = '';
+  resize();
+  ask(question);
+});
+input.addEventListener('input', () => { resize(); refresh(); });
+input.addEventListener('keydown', e => {
+  if (e.key === 'Enter' && !e.shiftKey && !e.isComposing) {
+    e.preventDefault();
+    if (!controller) $('form').requestSubmit();
+  }
+});
+$('examples').addEventListener('click', e => {
+  if (e.target.tagName === 'BUTTON' && model && !controller) ask(e.target.textContent);
+});
+$('clear').addEventListener('click', () => {
+  controller?.abort();
+  controller = null;
+  history = [];
+  log.replaceChildren(empty);
+  refresh();
+  input.focus();
+});
+checkModel();
+setInterval(checkModel, 15000);
+</script>
+</body>
+</html>
